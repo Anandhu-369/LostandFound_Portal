@@ -1,968 +1,931 @@
 from django.contrib.auth.models import User
-from django.db import transaction
-from django.db.models import Q, Count
 from django.utils import timezone
 
-from rest_framework import viewsets, permissions, status
-from rest_framework.decorators import action
-from rest_framework.exceptions import PermissionDenied
-from rest_framework.permissions import AllowAny
-from rest_framework.response import Response
+from rest_framework import serializers
 
-from .models import *
-from .serializers import *
-
-
-# ============================================================
-# USER
-# ============================================================
-
-class UserViewSet(viewsets.ModelViewSet):
-
-    serializer_class = UserSerializer
-    permission_classes = [permissions.IsAuthenticated]
-
-    def get_queryset(self):
-        """
-        Admin:
-            Can see all users.
-
-        Normal user:
-            Can only see their own account.
-        """
-
-        if self.request.user.is_staff:
-            return User.objects.all()
-
-        return User.objects.filter(
-            pk=self.request.user.pk
-        )
-
-    def perform_update(self, serializer):
-        """
-        Admin can update any user.
-
-        Normal users can only update themselves.
-        """
-
-        user = self.get_object()
-
-        if not self.request.user.is_staff:
-            if user != self.request.user:
-                raise PermissionDenied(
-                    "You can only update your own account."
-                )
-
-        serializer.save()
-
-    def perform_destroy(self, instance):
-        """
-        Only administrators can delete users.
-        """
-
-        if not self.request.user.is_staff:
-            raise PermissionDenied(
-                "Only administrators can delete users."
-            )
-
-        instance.delete()
+from .models import (
+    Profile,
+    Category,
+    Item,
+    Claim,
+    Notification,
+    ChatRoom,
+    ChatParticipant,
+    Message,
+    Attachment,
+)
 
 
 # ============================================================
 # USER SIGNUP
 # ============================================================
 
-class UserSignUpView(viewsets.ViewSet):
+class UserSignUpSerializer(serializers.ModelSerializer):
 
-    permission_classes = [AllowAny]
+    password = serializers.CharField(
+        write_only=True,
+        min_length=8
+    )
 
-    def create(self, request):
-        serializer = UserSignUpSerializer(
-            data=request.data
+    password2 = serializers.CharField(
+        write_only=True
+    )
+
+    class Meta:
+        model = User
+
+        fields = [
+            "username",
+            "email",
+            "password",
+            "password2",
+        ]
+
+    def validate_username(self, value):
+
+        value = value.strip()
+
+        if not value:
+            raise serializers.ValidationError(
+                "Username is required."
+            )
+
+        if User.objects.filter(
+            username__iexact=value
+        ).exists():
+
+            raise serializers.ValidationError(
+                "Username already exists."
+            )
+
+        return value
+
+    def validate_email(self, value):
+
+        value = value.strip().lower()
+
+        if not value:
+            raise serializers.ValidationError(
+                "Email is required."
+            )
+
+        if User.objects.filter(
+            email__iexact=value
+        ).exists():
+
+            raise serializers.ValidationError(
+                "Email already exists."
+            )
+
+        return value
+
+    def validate(self, attrs):
+
+        if attrs["password"] != attrs["password2"]:
+
+            raise serializers.ValidationError({
+                "password2": "Passwords do not match."
+            })
+
+        return attrs
+
+    def create(self, validated_data):
+
+        validated_data.pop("password2")
+
+        user = User.objects.create_user(
+            **validated_data
         )
 
-        serializer.is_valid(raise_exception=True)
-
-        user = serializer.save()
-
-        return Response(
-            {
-                "message": "User registered successfully.",
-                "user": {
-                    "id": user.id,
-                    "username": user.username,
-                    "email": user.email,
-                }
-            },
-            status=status.HTTP_201_CREATED
+        # Automatically create profile
+        Profile.objects.create(
+            user=user
         )
+
+        return user
+
+
+# ============================================================
+# USER
+# ============================================================
+
+class UserSerializer(serializers.ModelSerializer):
+
+    class Meta:
+        model = User
+
+        fields = [
+            "id",
+            "username",
+            "email",
+            "first_name",
+            "last_name",
+        ]
+
+        read_only_fields = [
+            "id",
+        ]
+
+    def validate_username(self, value):
+
+        value = value.strip()
+
+        if not value:
+            raise serializers.ValidationError(
+                "Username cannot be empty."
+            )
+
+        queryset = User.objects.filter(
+            username__iexact=value
+        )
+
+        if self.instance:
+            queryset = queryset.exclude(
+                pk=self.instance.pk
+            )
+
+        if queryset.exists():
+
+            raise serializers.ValidationError(
+                "Username already exists."
+            )
+
+        return value
+
+    def validate_email(self, value):
+
+        value = value.strip().lower()
+
+        if not value:
+            raise serializers.ValidationError(
+                "Email address is required."
+            )
+
+        queryset = User.objects.filter(
+            email__iexact=value
+        )
+
+        if self.instance:
+            queryset = queryset.exclude(
+                pk=self.instance.pk
+            )
+
+        if queryset.exists():
+
+            raise serializers.ValidationError(
+                "This email address is already in use."
+            )
+
+        return value
 
 
 # ============================================================
 # PROFILE
 # ============================================================
 
-class ProfileViewSet(viewsets.ModelViewSet):
+class ProfileSerializer(serializers.ModelSerializer):
 
-    serializer_class = ProfileSerializer
-    permission_classes = [permissions.IsAuthenticated]
+    user = UserSerializer(
+        read_only=True
+    )
 
-    def get_queryset(self):
-        """
-        Admin:
-            All profiles.
+    class Meta:
+        model = Profile
 
-        Normal user:
-            Own profile only.
-        """
+        fields = [
+            "id",
+            "user",
+            "phone",
+            "profile_image",
+            "address",
+            "created_at",
+            "updated_at",
+        ]
 
-        queryset = Profile.objects.select_related(
-            "user"
+        read_only_fields = [
+            "id",
+            "user",
+            "created_at",
+            "updated_at",
+        ]
+
+    def validate_phone(self, value):
+
+        if not value:
+            return value
+
+        value = value.strip()
+
+        cleaned = (
+            value
+            .replace(" ", "")
+            .replace("-", "")
+            .replace("(", "")
+            .replace(")", "")
         )
 
-        if self.request.user.is_staff:
-            return queryset
+        if cleaned.startswith("+"):
+            digits = cleaned[1:]
+        else:
+            digits = cleaned
 
-        return queryset.filter(
-            user=self.request.user
-        )
+        if not digits.isdigit():
 
-    def perform_create(self, serializer):
-        """
-        A normal user can only create a profile for themselves.
-        """
-
-        if Profile.objects.filter(
-            user=self.request.user
-        ).exists():
-
-            raise PermissionDenied(
-                "You already have a profile."
+            raise serializers.ValidationError(
+                "Phone number can contain only digits "
+                "and an optional leading +."
             )
 
-        serializer.save(
-            user=self.request.user
-        )
+        if len(digits) < 10 or len(digits) > 15:
 
-    def perform_update(self, serializer):
-        """
-        Admin can update any profile.
-
-        Normal users can update only their own profile.
-        """
-
-        profile = self.get_object()
-
-        if not self.request.user.is_staff:
-            if profile.user != self.request.user:
-                raise PermissionDenied(
-                    "You can only update your own profile."
-                )
-
-        serializer.save()
-
-    def perform_destroy(self, instance):
-        """
-        Profiles cannot be deleted by normal users.
-        """
-
-        if not self.request.user.is_staff:
-            raise PermissionDenied(
-                "Only administrators can delete profiles."
+            raise serializers.ValidationError(
+                "Phone number must contain between "
+                "10 and 15 digits."
             )
 
-        instance.delete()
+        return value
 
 
 # ============================================================
 # CATEGORY
 # ============================================================
 
-class CategoryViewSet(viewsets.ModelViewSet):
+class CategorySerializer(serializers.ModelSerializer):
 
-    queryset = Category.objects.all()
-    serializer_class = CategorySerializer
-    permission_classes = [permissions.IsAuthenticated]
+    class Meta:
+        model = Category
 
-    def perform_create(self, serializer):
+        fields = [
+            "id",
+            "name",
+            "description",
+            "created_at",
+        ]
 
-        if not self.request.user.is_staff:
-            raise PermissionDenied(
-                "Only administrators can create categories."
+        read_only_fields = [
+            "id",
+            "created_at",
+        ]
+
+    def validate_name(self, value):
+
+        value = value.strip()
+
+        if not value:
+
+            raise serializers.ValidationError(
+                "Category name cannot be empty."
             )
 
-        serializer.save()
+        if len(value) < 2:
 
-    def perform_update(self, serializer):
-
-        if not self.request.user.is_staff:
-            raise PermissionDenied(
-                "Only administrators can update categories."
+            raise serializers.ValidationError(
+                "Category name must contain at least "
+                "2 characters."
             )
 
-        serializer.save()
+        queryset = Category.objects.filter(
+            name__iexact=value
+        )
 
-    def perform_destroy(self, instance):
-
-        if not self.request.user.is_staff:
-            raise PermissionDenied(
-                "Only administrators can delete categories."
+        if self.instance:
+            queryset = queryset.exclude(
+                pk=self.instance.pk
             )
 
-        instance.delete()
+        if queryset.exists():
+
+            raise serializers.ValidationError(
+                "A category with this name already exists."
+            )
+
+        return value
 
 
 # ============================================================
 # ITEM
 # ============================================================
 
-class ItemViewSet(viewsets.ModelViewSet):
+class ItemSerializer(serializers.ModelSerializer):
 
-    serializer_class = ItemSerializer
-    permission_classes = [permissions.IsAuthenticated]
+    user = UserSerializer(
+        read_only=True
+    )
 
-    def get_queryset(self):
-        """
-        Admin:
-            Can see all items.
+    category_name = serializers.CharField(
+        source="category.name",
+        read_only=True
+    )
 
-        Normal users:
-            Can see active items.
+    class Meta:
+        model = Item
 
-        select_related avoids unnecessary database queries.
-        """
-
-        queryset = Item.objects.select_related(
+        fields = [
+            "id",
             "user",
-            "category"
-        )
+            "category",
+            "category_name",
+            "item_type",
+            "title",
+            "description",
+            "location",
+            "date_occurred",
+            "image",
+            "status",
+            "created_at",
+            "updated_at",
+        ]
 
-        if self.request.user.is_staff:
-            return queryset
+        read_only_fields = [
+            "id",
+            "user",
+            "status",
+            "category_name",
+            "created_at",
+            "updated_at",
+        ]
 
-        return queryset.filter(
-            status="ACTIVE"
-        )
+    def validate_item_type(self, value):
 
-    def perform_create(self, serializer):
-        """
-        The logged-in user automatically becomes the owner.
-        """
+        valid_types = [
+            choice[0]
+            for choice in Item.ITEM_TYPE_CHOICES
+        ]
 
-        serializer.save(
-            user=self.request.user
-        )
+        if value not in valid_types:
 
-    def perform_update(self, serializer):
-        """
-        Admin:
-            Can update any item.
-
-        Normal user:
-            Can only update their own item.
-
-        Item status cannot be changed by normal users.
-        """
-
-        item = self.get_object()
-
-        if self.request.user.is_staff:
-            serializer.save()
-            return
-
-        if item.user != self.request.user:
-            raise PermissionDenied(
-                "You can only update your own items."
+            raise serializers.ValidationError(
+                "Invalid item type."
             )
 
-        # Keep the existing status.
-        serializer.save(
-            status=item.status
-        )
+        return value
 
-    def perform_destroy(self, instance):
-        """
-        Admin can delete any item.
+    def validate_title(self, value):
 
-        Normal users can delete only their own item.
-        """
+        value = value.strip()
 
-        if self.request.user.is_staff:
-            instance.delete()
-            return
+        if not value:
 
-        if instance.user != self.request.user:
-            raise PermissionDenied(
-                "You can only delete your own items."
+            raise serializers.ValidationError(
+                "Title cannot be empty."
             )
 
-        instance.delete()
+        if len(value) < 3:
+
+            raise serializers.ValidationError(
+                "Title must contain at least 3 characters."
+            )
+
+        return value
+
+    def validate_description(self, value):
+
+        value = value.strip()
+
+        if not value:
+
+            raise serializers.ValidationError(
+                "Description cannot be empty."
+            )
+
+        if len(value) < 5:
+
+            raise serializers.ValidationError(
+                "Description must contain at least 5 characters."
+            )
+
+        return value
+
+    def validate_location(self, value):
+
+        value = value.strip()
+
+        if not value:
+
+            raise serializers.ValidationError(
+                "Location cannot be empty."
+            )
+
+        return value
+
+    def validate_date_occurred(self, value):
+
+        if value > timezone.localdate():
+
+            raise serializers.ValidationError(
+                "The occurrence date cannot be in the future."
+            )
+
+        return value
+
+    def validate_image(self, value):
+
+        if value is None:
+            return value
+
+        # Maximum 5 MB
+        if value.size > 5 * 1024 * 1024:
+
+            raise serializers.ValidationError(
+                "Image size cannot exceed 5 MB."
+            )
+
+        allowed_types = [
+            "image/jpeg",
+            "image/png",
+            "image/webp",
+        ]
+
+        content_type = getattr(
+            value,
+            "content_type",
+            ""
+        )
+
+        if content_type not in allowed_types:
+
+            raise serializers.ValidationError(
+                "Only JPEG, PNG and WebP images are allowed."
+            )
+
+        return value
+
+    def validate(self, attrs):
+
+        item_type = attrs.get(
+            "item_type",
+            self.instance.item_type
+            if self.instance else None
+        )
+
+        category = attrs.get(
+            "category",
+            self.instance.category
+            if self.instance else None
+        )
+
+        if not category:
+
+            raise serializers.ValidationError({
+                "category": "Category is required."
+            })
+
+        if not item_type:
+
+            raise serializers.ValidationError({
+                "item_type": "Item type is required."
+            })
+
+        return attrs
 
 
 # ============================================================
 # CLAIM
 # ============================================================
 
-class ClaimViewSet(viewsets.ModelViewSet):
+class ClaimSerializer(serializers.ModelSerializer):
 
-    serializer_class = ClaimSerializer
-    permission_classes = [permissions.IsAuthenticated]
+    claimant = UserSerializer(
+        read_only=True
+    )
 
-    def get_queryset(self):
-        """
-        Admin:
-            All claims.
+    item_title = serializers.CharField(
+        source="item.title",
+        read_only=True
+    )
 
-        Normal user:
-            - Claims they submitted.
-            - Claims submitted against their items.
-        """
+    class Meta:
+        model = Claim
 
-        queryset = Claim.objects.select_related(
+        fields = [
+            "id",
             "item",
+            "item_title",
             "claimant",
-            "item__user"
-        )
+            "message",
+            "status",
+            "created_at",
+            "reviewed_at",
+        ]
 
-        if self.request.user.is_staff:
-            return queryset
+        read_only_fields = [
+            "id",
+            "claimant",
+            "status",
+            "created_at",
+            "reviewed_at",
+            "item_title",
+        ]
 
-        return queryset.filter(
-            Q(claimant=self.request.user)
-            | Q(item__user=self.request.user)
-        ).distinct()
+    def validate_message(self, value):
 
-    def perform_create(self, serializer):
-        """
-        Claimant is always the logged-in user.
-        """
+        value = value.strip()
 
-        serializer.save(
-            claimant=self.request.user
-        )
+        if not value:
 
-    # --------------------------------------------------------
-    # APPROVE CLAIM
-    # --------------------------------------------------------
-
-    @action(
-        detail=True,
-        methods=["patch"],
-        permission_classes=[permissions.IsAdminUser]
-    )
-    @transaction.atomic
-    def approve(self, request, pk=None):
-
-        claim = self.get_object()
-
-        if claim.status != "PENDING":
-            return Response(
-                {
-                    "error": (
-                        "Only pending claims "
-                        "can be approved."
-                    )
-                },
-                status=status.HTTP_400_BAD_REQUEST
+            raise serializers.ValidationError(
+                "Claim message cannot be empty."
             )
 
-        claim.status = "APPROVED"
-        claim.reviewed_at = timezone.now()
+        if len(value) < 5:
 
-        claim.save(
-            update_fields=[
-                "status",
-                "reviewed_at",
-            ]
-        )
-
-        return Response(
-            {
-                "message": "Claim approved successfully.",
-                "claim_id": claim.id,
-                "status": claim.status,
-                "reviewed_at": claim.reviewed_at,
-            },
-            status=status.HTTP_200_OK
-        )
-
-    # --------------------------------------------------------
-    # REJECT CLAIM
-    # --------------------------------------------------------
-
-    @action(
-        detail=True,
-        methods=["patch"],
-        permission_classes=[permissions.IsAdminUser]
-    )
-    @transaction.atomic
-    def reject(self, request, pk=None):
-
-        claim = self.get_object()
-
-        if claim.status != "PENDING":
-            return Response(
-                {
-                    "error": (
-                        "Only pending claims "
-                        "can be rejected."
-                    )
-                },
-                status=status.HTTP_400_BAD_REQUEST
+            raise serializers.ValidationError(
+                "Claim message must contain at least 5 characters."
             )
 
-        claim.status = "REJECTED"
-        claim.reviewed_at = timezone.now()
+        return value
 
-        claim.save(
-            update_fields=[
-                "status",
-                "reviewed_at",
-            ]
-        )
+    def validate_item(self, value):
 
-        return Response(
-            {
-                "message": "Claim rejected successfully.",
-                "claim_id": claim.id,
-                "status": claim.status,
-                "reviewed_at": claim.reviewed_at,
-            },
-            status=status.HTTP_200_OK
-        )
+        request = self.context.get("request")
 
-    # --------------------------------------------------------
-    # UPDATE
-    # --------------------------------------------------------
+        if not request or not request.user.is_authenticated:
 
-    def perform_update(self, serializer):
-        """
-        Claims should be reviewed using:
-
-            PATCH /claims/<id>/approve/
-            PATCH /claims/<id>/reject/
-
-        Normal users should not modify claims directly.
-        """
-
-        if not self.request.user.is_staff:
-            raise PermissionDenied(
-                "Only administrators can update claims."
+            raise serializers.ValidationError(
+                "Authentication is required to make a claim."
             )
 
-        serializer.save(
-            reviewed_at=timezone.now()
+        # Cannot claim own item
+        if value.user_id == request.user.id:
+
+            raise serializers.ValidationError(
+                "You cannot claim your own item."
+            )
+
+        # Only active items can be claimed
+        if value.status != "ACTIVE":
+
+            raise serializers.ValidationError(
+                "This item is no longer available for claims."
+            )
+
+        # Prevent duplicate pending/approved claims
+        queryset = Claim.objects.filter(
+            item=value,
+            claimant=request.user,
+            status__in=[
+                "PENDING",
+                "APPROVED",
+            ],
         )
 
-    # --------------------------------------------------------
-    # DELETE
-    # --------------------------------------------------------
+        if self.instance:
 
-    def perform_destroy(self, instance):
+            queryset = queryset.exclude(
+                pk=self.instance.pk
+            )
 
-        if self.request.user.is_staff:
-            instance.delete()
-            return
+        if queryset.exists():
 
-        if (
-            instance.claimant == self.request.user
-            and instance.status == "PENDING"
-        ):
-            instance.delete()
-            return
+            raise serializers.ValidationError(
+                "You have already submitted a claim "
+                "for this item."
+            )
 
-        raise PermissionDenied(
-            "You can only delete your own pending claims."
-        )
+        return value
 
 
 # ============================================================
 # NOTIFICATION
 # ============================================================
 
-class NotificationViewSet(viewsets.ModelViewSet):
+class NotificationSerializer(serializers.ModelSerializer):
 
-    serializer_class = NotificationSerializer
-    permission_classes = [permissions.IsAuthenticated]
+    class Meta:
+        model = Notification
 
-    def get_queryset(self):
+        fields = [
+            "id",
+            "user",
+            "title",
+            "message",
+            "notification_type",
+            "is_read",
+            "created_at",
+        ]
 
-        queryset = Notification.objects.select_related(
-            "user"
-        )
+        read_only_fields = [
+            "id",
+            "user",
+            "title",
+            "message",
+            "notification_type",
+            "created_at",
+        ]
 
-        if self.request.user.is_staff:
-            return queryset
+    def update(self, instance, validated_data):
 
-        return queryset.filter(
-            user=self.request.user
-        )
+        # Users should normally only change is_read.
+        if "is_read" in validated_data:
 
-    def perform_create(self, serializer):
-        """
-        Normal users cannot create notifications.
+            instance.is_read = validated_data[
+                "is_read"
+            ]
 
-        Admin can create notifications.
-
-        NOTE:
-        Your NotificationSerializer currently has `user`
-        as read_only. Therefore an admin cannot choose the
-        target user through the serializer.
-
-        If notifications are created internally by your
-        application, this is fine.
-        """
-
-        if not self.request.user.is_staff:
-            raise PermissionDenied(
-                "Notifications are created by the system."
+            instance.save(
+                update_fields=["is_read"]
             )
 
-        serializer.save()
-
-    def perform_update(self, serializer):
-
-        notification = self.get_object()
-
-        if self.request.user.is_staff:
-            serializer.save()
-            return
-
-        if notification.user != self.request.user:
-            raise PermissionDenied(
-                "You cannot modify this notification."
-            )
-
-        serializer.save()
-
-    def perform_destroy(self, instance):
-
-        if self.request.user.is_staff:
-            instance.delete()
-            return
-
-        if instance.user != self.request.user:
-            raise PermissionDenied(
-                "You cannot delete this notification."
-            )
-
-        instance.delete()
+        return instance
 
 
 # ============================================================
 # CHAT ROOM
 # ============================================================
 
-class ChatRoomViewSet(viewsets.ModelViewSet):
+class ChatRoomSerializer(serializers.ModelSerializer):
 
-    serializer_class = ChatRoomSerializer
-    permission_classes = [permissions.IsAuthenticated]
+    participants = serializers.SerializerMethodField()
 
-    def get_queryset(self):
+    class Meta:
+        model = ChatRoom
 
-        queryset = ChatRoom.objects.prefetch_related(
-            "participants__user"
+        fields = [
+            "id",
+            "participants",
+            "created_at",
+            "updated_at",
+        ]
+
+        read_only_fields = [
+            "id",
+            "participants",
+            "created_at",
+            "updated_at",
+        ]
+
+    def get_participants(self, obj):
+
+        participants = (
+            obj.participants
+            .select_related("user")
+            .all()
         )
 
-        if self.request.user.is_staff:
-            return queryset
-
-        return queryset.filter(
-            participants__user=self.request.user
-        ).distinct()
-
-    # --------------------------------------------------------
-    # CREATE CHAT
-    # --------------------------------------------------------
-
-    @transaction.atomic
-    def create(self, request, *args, **kwargs):
-        """
-        Creates a private two-user chat.
-
-        Request:
-
-        {
-            "user_id": 5
-        }
-
-        If a chat already exists between these users,
-        the existing chat is returned instead of creating
-        a duplicate.
-        """
-
-        other_user_id = request.data.get("user_id")
-
-        if not other_user_id:
-            return Response(
-                {
-                    "error": "user_id is required."
-                },
-                status=status.HTTP_400_BAD_REQUEST
-            )
-
-        try:
-            other_user_id = int(other_user_id)
-        except (TypeError, ValueError):
-            return Response(
-                {
-                    "error": "user_id must be a valid integer."
-                },
-                status=status.HTTP_400_BAD_REQUEST
-            )
-
-        try:
-            other_user = User.objects.get(
-                pk=other_user_id,
-                is_active=True
-            )
-        except User.DoesNotExist:
-            return Response(
-                {
-                    "error": "User does not exist."
-                },
-                status=status.HTTP_404_NOT_FOUND
-            )
-
-        if other_user == request.user:
-            return Response(
-                {
-                    "error": (
-                        "You cannot create a chat "
-                        "with yourself."
-                    )
-                },
-                status=status.HTTP_400_BAD_REQUEST
-            )
-
-        # ----------------------------------------------------
-        # Find existing two-person chat
-        # ----------------------------------------------------
-
-        existing_chat = (
-            ChatRoom.objects
-            .filter(
-                participants__user=request.user
-            )
-            .filter(
-                participants__user=other_user
-            )
-            .annotate(
-                participant_count=Count(
-                    "participants",
-                    distinct=True
-                )
-            )
-            .filter(
-                participant_count=2
-            )
-            .first()
-        )
-
-        if existing_chat:
-
-            serializer = self.get_serializer(
-                existing_chat
-            )
-
-            return Response(
-                serializer.data,
-                status=status.HTTP_200_OK
-            )
-
-        # ----------------------------------------------------
-        # Create chat
-        # ----------------------------------------------------
-
-        chat = ChatRoom.objects.create()
-
-        ChatParticipant.objects.create(
-            chat=chat,
-            user=request.user
-        )
-
-        ChatParticipant.objects.create(
-            chat=chat,
-            user=other_user
-        )
-
-        serializer = self.get_serializer(chat)
-
-        return Response(
-            serializer.data,
-            status=status.HTTP_201_CREATED
-        )
-
-    # --------------------------------------------------------
-    # DELETE CHAT
-    # --------------------------------------------------------
-
-    def perform_destroy(self, instance):
-
-        if not self.request.user.is_staff:
-            raise PermissionDenied(
-                "Only administrators can delete chat rooms."
-            )
-
-        instance.delete()
+        return [
+            {
+                "id": participant.user.id,
+                "username": participant.user.username,
+            }
+            for participant in participants
+        ]
 
 
 # ============================================================
 # CHAT PARTICIPANT
 # ============================================================
 
-class ChatParticipantViewSet(viewsets.ModelViewSet):
+class ChatParticipantSerializer(serializers.ModelSerializer):
 
-    serializer_class = ChatParticipantSerializer
-    permission_classes = [permissions.IsAuthenticated]
+    user = UserSerializer(
+        read_only=True
+    )
 
-    def get_queryset(self):
+    class Meta:
+        model = ChatParticipant
 
-        queryset = ChatParticipant.objects.select_related(
+        fields = [
+            "id",
+            "chat",
             "user",
-            "chat"
-        )
+            "joined_at",
+        ]
 
-        if self.request.user.is_staff:
-            return queryset
+        read_only_fields = [
+            "id",
+            "user",
+            "joined_at",
+        ]
 
-        return queryset.filter(
-            user=self.request.user
-        )
+    def validate_chat(self, value):
 
-    # --------------------------------------------------------
-    # CREATE
-    # --------------------------------------------------------
+        request = self.context.get("request")
 
-    def perform_create(self, serializer):
-        """
-        Normal users can only add themselves.
+        if not request or not request.user.is_authenticated:
 
-        The user field is read-only in your serializer,
-        so serializer.save() automatically uses the logged-in
-        user here.
-        """
-
-        serializer.save(
-            user=self.request.user
-        )
-
-    # --------------------------------------------------------
-    # UPDATE
-    # --------------------------------------------------------
-
-    def perform_update(self, serializer):
-        """
-        Prevent normal users from moving themselves between
-        chats by modifying the chat field.
-        """
-
-        participant = self.get_object()
-
-        if not self.request.user.is_staff:
-            raise PermissionDenied(
-                "You cannot modify your chat membership."
+            raise serializers.ValidationError(
+                "Authentication is required."
             )
 
-        serializer.save()
+        # Prevent duplicate membership
+        if ChatParticipant.objects.filter(
+            chat=value,
+            user=request.user
+        ).exists():
 
-    # --------------------------------------------------------
-    # DELETE / LEAVE CHAT
-    # --------------------------------------------------------
-
-    def perform_destroy(self, instance):
-
-        if self.request.user.is_staff:
-            instance.delete()
-            return
-
-        if instance.user != self.request.user:
-            raise PermissionDenied(
-                "You cannot remove another user from a chat."
+            raise serializers.ValidationError(
+                "You are already a participant in this chat."
             )
 
-        instance.delete()
+        return value
 
 
 # ============================================================
 # MESSAGE
 # ============================================================
 
-class MessageViewSet(viewsets.ModelViewSet):
+class MessageSerializer(serializers.ModelSerializer):
 
-    serializer_class = MessageSerializer
-    permission_classes = [permissions.IsAuthenticated]
+    sender = UserSerializer(
+        read_only=True
+    )
 
-    def get_queryset(self):
+    attachments = serializers.SerializerMethodField()
 
-        queryset = Message.objects.select_related(
+    class Meta:
+        model = Message
+
+        fields = [
+            "id",
+            "chat",
             "sender",
-            "chat"
-        ).prefetch_related(
-            "attachments"
-        )
+            "content",
+            "attachments",
+            "is_read",
+            "created_at",
+        ]
 
-        if self.request.user.is_staff:
-            return queryset
+        read_only_fields = [
+            "id",
+            "sender",
+            "attachments",
+            "is_read",
+            "created_at",
+        ]
 
-        return queryset.filter(
-            chat__participants__user=self.request.user
-        ).distinct()
+    def get_attachments(self, obj):
 
-    # --------------------------------------------------------
-    # CREATE
-    # --------------------------------------------------------
+        return AttachmentSerializer(
+            obj.attachments.all(),
+            many=True,
+            context=self.context
+        ).data
 
-    def perform_create(self, serializer):
+    def validate_content(self, value):
 
-        chat = serializer.validated_data["chat"]
+        value = value.strip()
+
+        if not value:
+
+            raise serializers.ValidationError(
+                "Message content cannot be empty."
+            )
+
+        return value
+
+    def validate_chat(self, value):
+
+        request = self.context.get("request")
+
+        if not request or not request.user.is_authenticated:
+
+            raise serializers.ValidationError(
+                "Authentication is required."
+            )
 
         is_participant = ChatParticipant.objects.filter(
-            chat=chat,
-            user=self.request.user
+            chat=value,
+            user=request.user
         ).exists()
 
         if not is_participant:
-            raise PermissionDenied(
+
+            raise serializers.ValidationError(
                 "You are not a participant in this chat."
             )
 
-        serializer.save(
-            sender=self.request.user
-        )
-
-    # --------------------------------------------------------
-    # UPDATE
-    # --------------------------------------------------------
-
-    def perform_update(self, serializer):
-
-        message = self.get_object()
-
-        # Admin can update any message.
-        if self.request.user.is_staff:
-            serializer.save()
-            return
-
-        # Only sender can edit.
-        if message.sender != self.request.user:
-            raise PermissionDenied(
-                "You can only edit your own messages."
-            )
-
-        # Prevent moving the message to another chat.
-        serializer.save(
-            chat=message.chat
-        )
-
-    # --------------------------------------------------------
-    # DELETE
-    # --------------------------------------------------------
-
-    def perform_destroy(self, instance):
-
-        if self.request.user.is_staff:
-            instance.delete()
-            return
-
-        if instance.sender != self.request.user:
-            raise PermissionDenied(
-                "You can only delete your own messages."
-            )
-
-        instance.delete()
+        return value
 
 
 # ============================================================
 # ATTACHMENT
 # ============================================================
 
-class AttachmentViewSet(viewsets.ModelViewSet):
+class AttachmentSerializer(serializers.ModelSerializer):
 
-    serializer_class = AttachmentSerializer
-    permission_classes = [permissions.IsAuthenticated]
+    class Meta:
+        model = Attachment
 
-    def get_queryset(self):
-
-        queryset = Attachment.objects.select_related(
+        fields = [
+            "id",
             "message",
-            "message__sender",
-            "message__chat"
+            "file",
+            "attachment_type",
+            "created_at",
+        ]
+
+        read_only_fields = [
+            "id",
+            "created_at",
+        ]
+
+    def validate_attachment_type(self, value):
+
+        valid_types = [
+            choice[0]
+            for choice in Attachment.ATTACHMENT_TYPE_CHOICES
+        ]
+
+        if value not in valid_types:
+
+            raise serializers.ValidationError(
+                "Invalid attachment type."
+            )
+
+        return value
+
+    def validate_file(self, value):
+
+        if value is None:
+
+            raise serializers.ValidationError(
+                "A file is required."
+            )
+
+        # Absolute maximum
+        if value.size > 50 * 1024 * 1024:
+
+            raise serializers.ValidationError(
+                "File size cannot exceed 50 MB."
+            )
+
+        return value
+
+    def validate(self, attrs):
+
+        file = attrs.get("file")
+        attachment_type = attrs.get(
+            "attachment_type"
         )
 
-        if self.request.user.is_staff:
-            return queryset
+        if not file:
 
-        return queryset.filter(
-            message__chat__participants__user=self.request.user
-        ).distinct()
+            raise serializers.ValidationError({
+                "file": "A file is required."
+            })
 
-    # --------------------------------------------------------
-    # CREATE
-    # --------------------------------------------------------
-
-    def perform_create(self, serializer):
-
-        message = serializer.validated_data["message"]
-
-        # User must belong to the chat.
-        is_participant = ChatParticipant.objects.filter(
-            chat=message.chat,
-            user=self.request.user
-        ).exists()
-
-        if not is_participant:
-            raise PermissionDenied(
-                "You are not a participant in this chat."
-            )
-
-        # Only message sender can attach files.
-        if message.sender != self.request.user:
-            raise PermissionDenied(
-                "You can only add attachments "
-                "to your own messages."
-            )
-
-        serializer.save()
-
-    # --------------------------------------------------------
-    # UPDATE
-    # --------------------------------------------------------
-
-    def perform_update(self, serializer):
-
-        attachment = self.get_object()
-
-        # Admin can update any attachment.
-        if self.request.user.is_staff:
-            serializer.save()
-            return
-
-        # Only message sender can modify attachment.
-        if attachment.message.sender != self.request.user:
-            raise PermissionDenied(
-                "You can only modify your own attachments."
-            )
-
-        # Do not allow attachment to be moved to another
-        # message.
-        serializer.save(
-            message=attachment.message
+        content_type = getattr(
+            file,
+            "content_type",
+            ""
         )
 
-    # --------------------------------------------------------
-    # DELETE
-    # --------------------------------------------------------
+        # ----------------------------------------------------
+        # IMAGE
+        # ----------------------------------------------------
 
-    def perform_destroy(self, instance):
+        if attachment_type == "IMAGE":
 
-        if self.request.user.is_staff:
-            instance.delete()
-            return
+            allowed_types = [
+                "image/jpeg",
+                "image/png",
+                "image/webp",
+            ]
 
-        if instance.message.sender != self.request.user:
-            raise PermissionDenied(
-                "You can only delete your own attachments."
-            )
+            if content_type not in allowed_types:
 
-        instance.delete()
+                raise serializers.ValidationError({
+                    "file": (
+                        "For IMAGE attachments, only JPEG, "
+                        "PNG and WebP files are allowed."
+                    )
+                })
+
+            if file.size > 5 * 1024 * 1024:
+
+                raise serializers.ValidationError({
+                    "file": (
+                        "Images cannot exceed 5 MB."
+                    )
+                })
+
+        # ----------------------------------------------------
+        # VIDEO
+        # ----------------------------------------------------
+
+        elif attachment_type == "VIDEO":
+
+            allowed_types = [
+                "video/mp4",
+                "video/webm",
+                "video/quicktime",
+            ]
+
+            if content_type not in allowed_types:
+
+                raise serializers.ValidationError({
+                    "file": (
+                        "For VIDEO attachments, only MP4, "
+                        "WebM and MOV files are allowed."
+                    )
+                })
+
+            if file.size > 50 * 1024 * 1024:
+
+                raise serializers.ValidationError({
+                    "file": (
+                        "Videos cannot exceed 50 MB."
+                    )
+                })
+
+        return attrs
